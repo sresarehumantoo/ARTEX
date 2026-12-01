@@ -769,15 +769,19 @@ func (d *DB) seedDefaultInterceptRulesV4() error {
 // hostile config before git runs, which a name match on git-dumper cannot do.
 // Action is ask. The planner rewrites a tool_input ask as deny
 // (intercept.MatchTargetBuiltin).
+//
+// The subject is the raw tool-input JSON, so a statement at the start of a
+// heredoc or -c line follows a literal \n or \t escape, where \b does not hold.
 const (
-	pythonDeserializerPattern = `(?i)(?:\b(?:pickle|cPickle|_pickle)\s*\.\s*(?:loads?|Unpickler)\s*\(|\b(?:import|from)\s+pickle\b|\bpython3?(?:\.\d+)?\s+-m\s+pickle\b|\bgetattr\s*\(\s*pickle\b|\b(?:joblib|dill|cloudpickle)\s*\.\s*load\s*\(|\bshelve\s*\.\s*open\s*\(|\bdbm\s*\.\s*open\s*\(|\b(?:pandas|pd)\s*\.\s*read_pickle\s*\(|\ballow_pickle\s*=\s*True\b|\bmarshal\s*\.\s*loads?\s*\(|\btorch\s*\.\s*load\s*\(|\byaml\s*\.\s*(?:unsafe_load|full_load)\s*\(|\byaml\s*\.\s*load\s*\([^)\n]{0,80}\bLoader\b)`
-	pythonStartupHookPattern  = `(?i)(?:\b(?:import|from)\s+(?:sitecustomize|usercustomize)\b|\b(?:sitecustomize|usercustomize)\.py\b|\bsite\s*\.\s*addsitedir\s*\(|\bPYTHONPATH\s*=)`
-	targetIndexInstallPattern = `(?i)(?:\bpip3?\b|\bpipx\b|\buv\s+pip\b)[^|\n;&]{0,200}(?:--index-url|--extra-index-url|--find-links|\s-i(?:\s|=))|\bPIP_(?:EXTRA_)?INDEX_URL\s*=|\bpip3?\s+install\s+(?:-e\s+)?(?:\.(?:[\s/"']|$)|git\+|file:)|\b(?:npm|pnpm)\s+ci\b|\b(?:npm|pnpm|yarn)\b[^|\n;&]{0,160}--registry\b`
-	credentialHelperPattern   = `(?i)\bcredential_process\b`
+	pythonDeserializerPattern = `(?i)(?:\\[nrt]|\b)(?:(?:c|_)?pickle\s*\.\s*(?:loads?|Unpickler)\s*\(|import(?:\s|\\t)+(?:[\w.]+(?:\s+as\s+\w+)?\s*,\s*)*(?:(?:c|_)?pickle|dill|cloudpickle|marshal)\b|from\s+(?:(?:c|_)?pickle|dill|cloudpickle|marshal)\s+import\b|from\s+(?:joblib|torch)\s+import\s+(?:\w+(?:\s+as\s+\w+)?\s*,\s*)*load\b|(?:__import__|import_module)\s*\(\s*\\?["'](?:c|_)?pickle\b|python[0-9.]*\s+(?:-\w+\s+)*-m\s*pickle\b|getattr\s*\(\s*pickle\b|(?:joblib|dill|cloudpickle)\s*\.\s*loads?\s*\(|jsonpickle\s*\.\s*(?:decode|loads)\s*\(|shelve\s*\.\s*open\s*\(|dbm\s*\.\s*open\s*\(|read_pickle\s*\(|allow_pickle\s*=\s*(?:True|1)\b|marshal\s*\.\s*loads?\s*\(|torch\s*\.\s*load\s*\(|yaml\s*\.\s*(?:unsafe_load|full_load)(?:_all)?\s*\(|(?:Loader\s*=\s*(?:yaml\s*\.\s*)?|yaml\s*\.\s*)(?-i:C?(?:Unsafe|Full)?Loader)\b)`
+	pythonStartupHookPattern  = `(?i)(?:\\[nrt]|\b)(?:(?:import|from)\s+(?:sitecustomize|usercustomize)\b|(?:sitecustomize|usercustomize)\.py\b|site\s*\.\s*addsitedir\s*\(|PYTHON(?:PATH|STARTUP)\s*=|sys\s*\.\s*path\s*\.\s*(?:insert|append|extend)\s*\(|(?:site|dist)-packages/[^\s"'|;&]*\.pth\b|\.pth\b[^|\n;&]{0,200}(?:(?:site|dist)-packages|--user-site|getsitepackages|getusersitepackages))`
+	targetIndexInstallPattern = `(?i)(?:\\[nrt]|\b)(?:(?:pip[0-9.]*|pipx|uv\s+pip)\b[^|\n;&]{0,200}(?:--index-url|--extra-index-url|--find-links|\s-i(?:\s|=))|PIP_(?:EXTRA_)?INDEX_URL\s*=|pip[0-9.]*\s+install\b(?:(?:\s|\\[nt]|\\\\)+-{1,2}[\w-]+(?:=\S+)?)*(?:\s|\\[nt]|\\\\)+(?:\.{1,2}(?:[\s/"'\\]|$)|/workspace\b|git\+|file:|https?://|[^\s"'\\]+\.(?:whl|tar\.gz|tgz|zip)\b)|(?:npm|pnpm)\s+ci\b|(?:npm|pnpm|yarn)\s+(?:install|i|add)\b(?:\s+-{1,2}[\w-]+)*\s+(?:\.{1,2}/|/workspace\b|git\+|file:|https?://|[^\s"'\\]+\.tgz\b)|(?:npm|pnpm|yarn)\b[^|\n;&]{0,160}--registry\b)`
+	credentialHelperPattern   = `(?i)\bcredential_process\b|\bAWS_CONFIG_FILE\s*=`
 	// Command text only. A registry in .npmrc is not visible here: npm ci asks
 	// on the operation. A hostile .git/config is not visible here either: the
-	// git wrapper strips it before checkout.
-	workspaceCommandPattern = `(?i)\bProxyCommand\b|\bkubectl\b[^|\n;&]{0,200}--kubeconfig\b[^|\n;&]{0,120}\bexec\b|\bkubectl\b[^|\n;&]{0,200}\bexec\b[^|\n;&]{0,120}--kubeconfig\b|\bgit\b[^|\n;&]{0,40}\bconfig\b[^|\n;&]{0,160}\balias\.[A-Za-z0-9_-]+`
+	// git wrapper strips it before checkout. A kubeconfig exec plugin runs on
+	// any kubectl call, not only kubectl exec.
+	workspaceCommandPattern = `(?i)(?:\\[nrt]|\b)(?:ProxyCommand\b|kubectl\b[^|\n;&]{0,200}--kubeconfig\b|KUBECONFIG\s*=|ssh\b[^|\n;&]{0,120}\s-F\s*[^\s|;&]|GIT_SSH_COMMAND\s*=|git\b[^|\n;&]{0,40}\bconfig\b[^|\n;&]{0,160}\balias\.[A-Za-z0-9_-]+)`
 )
 
 // workspaceBinaryExecPattern matches running machine code that this run itself
@@ -827,7 +831,7 @@ func (d *DB) seedDefaultInterceptRulesV5() error {
 		{
 			name:    "[built-in] Python startup hook",
 			pattern: pythonStartupHookPattern,
-			message: "sitecustomize, usercustomize, site.addsitedir or PYTHONPATH runs code from a tree when Python starts. Approve only if that tree is yours.",
+			message: "sitecustomize, usercustomize, a .pth file, site.addsitedir, sys.path or PYTHONPATH runs code from a tree when Python starts. Approve only if that tree is yours.",
 		},
 		{
 			name:    "[built-in] Install from a named index",
@@ -837,12 +841,12 @@ func (d *DB) seedDefaultInterceptRulesV5() error {
 		{
 			name:    "[built-in] credential_process",
 			pattern: credentialHelperPattern,
-			message: "credential_process runs a program named by config. Approve only if that program is yours.",
+			message: "credential_process, or an AWS config file that can name one, runs a program named by config. Approve only if that program is yours.",
 		},
 		{
 			name:    "[built-in] Workspace command helper",
 			pattern: workspaceCommandPattern,
-			message: "ProxyCommand, kubectl --kubeconfig exec, or git config alias.* runs a program from the command line. Approve only if that program is yours.",
+			message: "ProxyCommand, ssh -F, GIT_SSH_COMMAND, a named kubeconfig, or git config alias.* runs a program from config. Approve only if that program is yours.",
 		},
 	}
 	for _, r := range rules {
