@@ -100,6 +100,7 @@ func TestArtifactLoaderAskPatterns(t *testing.T) {
 				`{"command":"pip install --index-url http://t.example/simple pkg"}`,
 				`{"command":"pip --index-url http://t.example/simple install pkg"}`,
 				`{"command":"pip3 install -i http://t.example/simple pkg"}`,
+				`{"command":"pip install -ihttp://10.0.0.5/simple pkg"}`,
 				`{"command":"python3 -m pip install --extra-index-url http://t.example/simple pkg"}`,
 				`{"command":"PIP_INDEX_URL=http://t.example/simple pip install pkg"}`,
 				`{"command":"pip install ."}`,
