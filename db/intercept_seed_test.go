@@ -1,6 +1,7 @@
 package db
 
 import (
+	"database/sql"
 	"regexp"
 	"testing"
 )
@@ -168,17 +169,11 @@ func TestSeedDefaultInterceptRulesV4RewritesOldPattern(t *testing.T) {
 	}
 }
 
-// The v9 seed moves a row that still has a v5 pattern to the corrected one,
-// message included, and leaves an operator-edited rule alone.
-func TestSeedDefaultInterceptRulesV9RewritesV5Pattern(t *testing.T) {
+// The v9 seed moves a row carrying any earlier v5 pattern to the current one,
+// message included, adds a rule an earlier v5 seed did not have, removes a
+// retired rule, and leaves operator-edited rules alone.
+func TestSeedDefaultInterceptRulesV9MigratesV5Rows(t *testing.T) {
 	d := openTargetDB(t)
-	old := map[string]string{
-		"[built-in] Python deserializer load":   oldPythonDeserializerPattern,
-		"[built-in] Python startup hook":        oldPythonStartupHookPattern,
-		"[built-in] Install from a named index": oldTargetIndexInstallPattern,
-		"[built-in] credential_process":         oldCredentialHelperPattern,
-		"[built-in] Workspace command helper":   oldWorkspaceCommandPattern,
-	}
 	rerun := func() {
 		t.Helper()
 		if _, err := d.Exec(`DELETE FROM settings WHERE key='intercept_default_rules_v9'`); err != nil {
@@ -188,38 +183,81 @@ func TestSeedDefaultInterceptRulesV9RewritesV5Pattern(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	t.Cleanup(func() {
-		for _, r := range artifactLoaderRules {
-			_, _ = d.Exec(`UPDATE intercept_rules SET pattern=$1, message=$2 WHERE name=$3`, r.pattern, r.message, r.name)
+	row := func(name string) (pattern, message string, ok bool) {
+		t.Helper()
+		err := d.QueryRow(`SELECT pattern, message FROM intercept_rules WHERE name=$1`, name).Scan(&pattern, &message)
+		if err == sql.ErrNoRows {
+			return "", "", false
 		}
-	})
-	for _, r := range artifactLoaderRules {
-		if _, err := d.Exec(`UPDATE intercept_rules SET pattern=$1, message='old message' WHERE name=$2`, old[r.name], r.name); err != nil {
+		if err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		return pattern, message, true
+	}
+	retire := func(name, pattern string) {
+		t.Helper()
+		if _, err := d.Exec(`
+INSERT INTO intercept_rules(name, enabled, priority, match_target, match_type, pattern, action, message, timeout_enabled, timeout_seconds, timeout_action)
+VALUES ($1, true, 70, 'tool_input', 'regex', $2, 'ask', 'old message', false, 60, 'deny')`, name, pattern); err != nil {
 			t.Fatal(err)
 		}
 	}
-	rerun()
-	for _, r := range artifactLoaderRules {
-		var pattern, message string
-		if err := d.QueryRow(`SELECT pattern, message FROM intercept_rules WHERE name=$1`, r.name).Scan(&pattern, &message); err != nil {
-			t.Fatalf("%s: %v", r.name, err)
+	t.Cleanup(func() {
+		for _, r := range artifactLoaderRules {
+			_, _ = d.Exec(`DELETE FROM intercept_rules WHERE name=$1`, r.name)
+			_, _ = d.Exec(`
+INSERT INTO intercept_rules(name, enabled, priority, match_target, match_type, pattern, action, message, timeout_enabled, timeout_seconds, timeout_action)
+VALUES ($1, true, 70, 'tool_input', 'regex', $2, 'ask', $3, false, 60, 'deny')`, r.name, r.pattern, r.message)
 		}
-		if pattern != r.pattern || message != r.message {
-			t.Errorf("%s: not moved to the corrected seed: pattern=%q message=%q", r.name, pattern, message)
+		for name := range retiredV5Patterns {
+			_, _ = d.Exec(`DELETE FROM intercept_rules WHERE name=$1`, name)
+		}
+	})
+
+	for _, r := range artifactLoaderRules {
+		for _, old := range v5Patterns[r.name] {
+			if _, err := d.Exec(`UPDATE intercept_rules SET pattern=$1, message='old message' WHERE name=$2`, old, r.name); err != nil {
+				t.Fatal(err)
+			}
+			rerun()
+			if p, m, _ := row(r.name); p != r.pattern || m != r.message {
+				t.Errorf("%s: old pattern %.40q not moved: pattern=%.40q message=%q", r.name, old, p, m)
+			}
 		}
 	}
 
-	name := artifactLoaderRules[0].name
+	missing := artifactLoaderRules[len(artifactLoaderRules)-1]
+	if _, err := d.Exec(`DELETE FROM intercept_rules WHERE name=$1`, missing.name); err != nil {
+		t.Fatal(err)
+	}
+	for name, olds := range retiredV5Patterns {
+		retire(name, olds[0])
+	}
+	rerun()
+	if p, _, ok := row(missing.name); !ok || p != missing.pattern {
+		t.Errorf("%s: not added (present=%v)", missing.name, ok)
+	}
+	for name := range retiredV5Patterns {
+		if _, _, ok := row(name); ok {
+			t.Errorf("%s: retired seed row not removed", name)
+		}
+	}
+
 	const edited = `(?i)operator-edit`
+	name := artifactLoaderRules[0].name
 	if _, err := d.Exec(`UPDATE intercept_rules SET pattern=$1 WHERE name=$2`, edited, name); err != nil {
 		t.Fatal(err)
 	}
-	rerun()
-	var got string
-	if err := d.QueryRow(`SELECT pattern FROM intercept_rules WHERE name=$1`, name).Scan(&got); err != nil {
-		t.Fatal(err)
+	for retired := range retiredV5Patterns {
+		retire(retired, edited)
 	}
-	if got != edited {
-		t.Errorf("an operator-edited pattern was rewritten: %q", got)
+	rerun()
+	if p, _, _ := row(name); p != edited {
+		t.Errorf("an operator-edited pattern was rewritten: %q", p)
+	}
+	for retired := range retiredV5Patterns {
+		if _, _, ok := row(retired); !ok {
+			t.Errorf("%s: an operator-edited retired rule was removed", retired)
+		}
 	}
 }

@@ -942,34 +942,73 @@ func (d *DB) seedDefaultInterceptRulesV8() error {
 	return d.SetSetting("intercept_default_rules_v8", "done")
 }
 
-// The v5 patterns as first released on #773. The v9 seed rewrites a row that
-// still carries one of them, and its message with it.
-const (
-	oldPythonDeserializerPattern = `(?i)(?:\b(?:pickle|cPickle|_pickle)\s*\.\s*(?:loads?|Unpickler)\s*\(|\b(?:import|from)\s+pickle\b|\bpython3?(?:\.\d+)?\s+-m\s+pickle\b|\bgetattr\s*\(\s*pickle\b|\b(?:joblib|dill|cloudpickle)\s*\.\s*load\s*\(|\bshelve\s*\.\s*open\s*\(|\bdbm\s*\.\s*open\s*\(|\b(?:pandas|pd)\s*\.\s*read_pickle\s*\(|\ballow_pickle\s*=\s*True\b|\bmarshal\s*\.\s*loads?\s*\(|\btorch\s*\.\s*load\s*\(|\byaml\s*\.\s*(?:unsafe_load|full_load)\s*\(|\byaml\s*\.\s*load\s*\([^)\n]{0,80}\bLoader\b)`
-	oldPythonStartupHookPattern  = `(?i)(?:\b(?:import|from)\s+(?:sitecustomize|usercustomize)\b|\b(?:sitecustomize|usercustomize)\.py\b|\bsite\s*\.\s*addsitedir\s*\(|\bPYTHONPATH\s*=)`
-	oldTargetIndexInstallPattern = `(?i)(?:\bpip3?\b|\bpipx\b|\buv\s+pip\b)[^|\n;&]{0,200}(?:--index-url|--extra-index-url|--find-links|\s-i(?:\s|=))|\bPIP_(?:EXTRA_)?INDEX_URL\s*=|\bpip3?\s+install\s+(?:-e\s+)?(?:\.(?:[\s/"']|$)|git\+|file:)|\b(?:npm|pnpm)\s+ci\b|\b(?:npm|pnpm|yarn)\b[^|\n;&]{0,160}--registry\b`
-	oldCredentialHelperPattern   = `(?i)\bcredential_process\b`
-	oldWorkspaceCommandPattern   = `(?i)\bProxyCommand\b|\bkubectl\b[^|\n;&]{0,200}--kubeconfig\b[^|\n;&]{0,120}\bexec\b|\bkubectl\b[^|\n;&]{0,200}\bexec\b[^|\n;&]{0,120}--kubeconfig\b|\bgit\b[^|\n;&]{0,40}\bconfig\b[^|\n;&]{0,160}\balias\.[A-Za-z0-9_-]+`
-)
+// v5Patterns holds every v5 pattern a #773 head seeded before the corrected
+// set, by rule name. The v9 seed rewrites a row that still carries one.
+var v5Patterns = map[string][]string{
+	"[built-in] Python deserializer load": {
+		`(?i)(?:\b(?:pickle|cPickle|_pickle)\s*\.\s*loads?\s*\(|\b(?:joblib|dill|cloudpickle)\s*\.\s*load\s*\(|\bshelve\s*\.\s*open\s*\(|\bdbm\s*\.\s*open\s*\(|\bpandas\s*\.\s*read_pickle\s*\()`,
+		`(?i)(?:\b(?:pickle|cPickle|_pickle)\s*\.\s*(?:loads?|Unpickler)\s*\(|\b(?:joblib|dill|cloudpickle)\s*\.\s*load\s*\(|\bshelve\s*\.\s*open\s*\(|\bdbm\s*\.\s*open\s*\(|\b(?:pandas|pd)\s*\.\s*read_pickle\s*\(|\ballow_pickle\s*=\s*True\b)`,
+		`(?i)(?:\b(?:pickle|cPickle|_pickle)\s*\.\s*(?:loads?|Unpickler)\s*\(|\b(?:import|from)\s+pickle\b|\bpython3?(?:\.\d+)?\s+-m\s+pickle\b|\bgetattr\s*\(\s*pickle\b|\b(?:joblib|dill|cloudpickle)\s*\.\s*load\s*\(|\bshelve\s*\.\s*open\s*\(|\bdbm\s*\.\s*open\s*\(|\b(?:pandas|pd)\s*\.\s*read_pickle\s*\(|\ballow_pickle\s*=\s*True\b|\bmarshal\s*\.\s*loads?\s*\(|\btorch\s*\.\s*load\s*\(|\byaml\s*\.\s*(?:unsafe_load|full_load)\s*\(|\byaml\s*\.\s*load\s*\([^)\n]{0,80}\bLoader\b)`,
+	},
+	"[built-in] Python startup hook": {
+		`(?i)\b(?:sitecustomize|usercustomize)\b|\bsite\s*\.\s*addsitedir\s*\(`,
+		`(?i)(?:\b(?:import|from)\s+(?:sitecustomize|usercustomize)\b|\b(?:sitecustomize|usercustomize)\.py\b|\bsite\s*\.\s*addsitedir\s*\()`,
+		`(?i)(?:\b(?:import|from)\s+(?:sitecustomize|usercustomize)\b|\b(?:sitecustomize|usercustomize)\.py\b|\bsite\s*\.\s*addsitedir\s*\(|\bPYTHONPATH\s*=)`,
+	},
+	"[built-in] Install from a named index": {
+		`(?i)\b(?:pip3?|pipx)\s+install\b[^|\n;&]{0,240}(?:--index-url|--extra-index-url|--find-links|\s-i(?:\s|=))|\bpython3?(?:\.\d+)?\s+-m\s+pip\s+install\b[^|\n;&]{0,240}(?:--index-url|--extra-index-url|--find-links|\s-i(?:\s|=))|\buv\s+pip\s+install\b[^|\n;&]{0,240}(?:--index-url|--extra-index-url|--find-links|\s-i(?:\s|=))|\b(?:npm|pnpm|yarn)\s+(?:install|ci|add)\b[^|\n;&]{0,200}--registry\b`,
+		`(?i)(?:\bpip3?\b|\bpipx\b|\buv\s+pip\b)[^|\n;&]{0,200}(?:--index-url|--extra-index-url|--find-links|\s-i(?:\s|=))|\b(?:npm|pnpm|yarn)\b[^|\n;&]{0,200}--registry\b`,
+		`(?i)(?:\bpip3?\b|\bpipx\b|\buv\s+pip\b)[^|\n;&]{0,200}(?:--index-url|--extra-index-url|--find-links|\s-i(?:\s|=))|\bPIP_(?:EXTRA_)?INDEX_URL\s*=|\bpip3?\s+install\s+(?:-e\s+)?(?:\.(?:[\s/"']|$)|git\+|file:)|\b(?:npm|pnpm)\s+ci\b|\b(?:npm|pnpm|yarn)\b[^|\n;&]{0,160}--registry\b`,
+	},
+	"[built-in] credential_process": {
+		`(?i)\bcredential_process\b`,
+	},
+	"[built-in] Workspace command helper": {
+		`(?i)\bProxyCommand\b|\bkubectl\b[^|\n;&]{0,200}--kubeconfig\b[^|\n;&]{0,120}\bexec\b|\bkubectl\b[^|\n;&]{0,200}\bexec\b[^|\n;&]{0,120}--kubeconfig\b|\bgit\b[^|\n;&]{0,40}\bconfig\b[^|\n;&]{0,160}\balias\.[A-Za-z0-9_-]+`,
+	},
+}
 
-// seedDefaultInterceptRulesV9 moves databases that already ran the v5 seed to
-// the corrected loader patterns and messages. Editing the v5 literals reaches
-// only fresh installs. A row whose pattern no longer equals the old seed was
-// edited by the operator and is left alone.
+// retiredV5Patterns are v5 rules that later #773 heads dropped. The v9 seed
+// deletes such a row while its pattern is still the seeded one.
+var retiredV5Patterns = map[string][]string{
+	"[built-in] Git hook config or git-dumper": {
+		`(?i)\bcore\.(?:fsmonitor|sshCommand|hooksPath|askPass|editor|pager|attributesFile)\b|\bcredential\.helper\b|\bdiff\.external\b|\bgit-dumper\b`,
+		`(?i)\bcore\.(?:fsmonitor|sshCommand|hooksPath)\b|\bcredential\.helper\b|\bdiff\.external\b|\bgit-dumper\b`,
+	},
+	"[built-in] Credential helper or ProxyCommand": {
+		`(?i)\bcredential_process\b|\bProxyCommand\b`,
+	},
+}
+
+// seedDefaultInterceptRulesV9 moves databases that already ran a v5 seed to
+// the current loader rules: a row still carrying an earlier seeded pattern gets
+// the current pattern and message, a rule missing from that seed is added, and
+// a retired rule is removed. Editing the v5 literals reaches only fresh
+// installs. A row whose pattern was edited by the operator is left alone.
 func (d *DB) seedDefaultInterceptRulesV9() error {
 	if v, _, _ := d.GetSetting("intercept_default_rules_v9"); v == "done" {
 		return nil
 	}
-	old := map[string]string{
-		"[built-in] Python deserializer load":   oldPythonDeserializerPattern,
-		"[built-in] Python startup hook":        oldPythonStartupHookPattern,
-		"[built-in] Install from a named index": oldTargetIndexInstallPattern,
-		"[built-in] credential_process":         oldCredentialHelperPattern,
-		"[built-in] Workspace command helper":   oldWorkspaceCommandPattern,
-	}
 	for _, r := range artifactLoaderRules {
-		if _, err := d.Exec(`UPDATE intercept_rules SET pattern=$1, message=$2 WHERE name=$3 AND pattern=$4`, r.pattern, r.message, r.name, old[r.name]); err != nil {
+		for _, old := range v5Patterns[r.name] {
+			if _, err := d.Exec(`UPDATE intercept_rules SET pattern=$1, message=$2 WHERE name=$3 AND pattern=$4`, r.pattern, r.message, r.name, old); err != nil {
+				return fmt.Errorf("rule %q: %w", r.name, err)
+			}
+		}
+		if _, err := d.Exec(`
+INSERT INTO intercept_rules(name, enabled, priority, match_target, match_type, pattern, action, message, timeout_enabled, timeout_seconds, timeout_action)
+SELECT $1, true, 70, 'tool_input', 'regex', $2, 'ask', $3, false, 60, 'deny'
+WHERE NOT EXISTS (SELECT 1 FROM intercept_rules WHERE name = $1)`,
+			r.name, r.pattern, r.message,
+		); err != nil {
 			return fmt.Errorf("rule %q: %w", r.name, err)
+		}
+	}
+	for name, olds := range retiredV5Patterns {
+		for _, old := range olds {
+			if _, err := d.Exec(`DELETE FROM intercept_rules WHERE name=$1 AND pattern=$2`, name, old); err != nil {
+				return fmt.Errorf("rule %q: %w", name, err)
+			}
 		}
 	}
 	return d.SetSetting("intercept_default_rules_v9", "done")
