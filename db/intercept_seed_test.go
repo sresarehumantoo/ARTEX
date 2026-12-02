@@ -167,3 +167,59 @@ func TestSeedDefaultInterceptRulesV4RewritesOldPattern(t *testing.T) {
 		t.Errorf("an operator-edited pattern was rewritten: %q", got)
 	}
 }
+
+// The v9 seed moves a row that still has a v5 pattern to the corrected one,
+// message included, and leaves an operator-edited rule alone.
+func TestSeedDefaultInterceptRulesV9RewritesV5Pattern(t *testing.T) {
+	d := openTargetDB(t)
+	old := map[string]string{
+		"[built-in] Python deserializer load":   oldPythonDeserializerPattern,
+		"[built-in] Python startup hook":        oldPythonStartupHookPattern,
+		"[built-in] Install from a named index": oldTargetIndexInstallPattern,
+		"[built-in] credential_process":         oldCredentialHelperPattern,
+		"[built-in] Workspace command helper":   oldWorkspaceCommandPattern,
+	}
+	rerun := func() {
+		t.Helper()
+		if _, err := d.Exec(`DELETE FROM settings WHERE key='intercept_default_rules_v9'`); err != nil {
+			t.Fatal(err)
+		}
+		if err := d.seedDefaultInterceptRulesV9(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Cleanup(func() {
+		for _, r := range artifactLoaderRules {
+			_, _ = d.Exec(`UPDATE intercept_rules SET pattern=$1, message=$2 WHERE name=$3`, r.pattern, r.message, r.name)
+		}
+	})
+	for _, r := range artifactLoaderRules {
+		if _, err := d.Exec(`UPDATE intercept_rules SET pattern=$1, message='old message' WHERE name=$2`, old[r.name], r.name); err != nil {
+			t.Fatal(err)
+		}
+	}
+	rerun()
+	for _, r := range artifactLoaderRules {
+		var pattern, message string
+		if err := d.QueryRow(`SELECT pattern, message FROM intercept_rules WHERE name=$1`, r.name).Scan(&pattern, &message); err != nil {
+			t.Fatalf("%s: %v", r.name, err)
+		}
+		if pattern != r.pattern || message != r.message {
+			t.Errorf("%s: not moved to the corrected seed: pattern=%q message=%q", r.name, pattern, message)
+		}
+	}
+
+	name := artifactLoaderRules[0].name
+	const edited = `(?i)operator-edit`
+	if _, err := d.Exec(`UPDATE intercept_rules SET pattern=$1 WHERE name=$2`, edited, name); err != nil {
+		t.Fatal(err)
+	}
+	rerun()
+	var got string
+	if err := d.QueryRow(`SELECT pattern FROM intercept_rules WHERE name=$1`, name).Scan(&got); err != nil {
+		t.Fatal(err)
+	}
+	if got != edited {
+		t.Errorf("an operator-edited pattern was rewritten: %q", got)
+	}
+}
